@@ -187,6 +187,16 @@ async function loadBot(page, opts = {}) {
     if (o.starter) localStorage.setItem("pokelikeBotTowerStarter", o.starter);
     for (const [k, v] of Object.entries(o.ls || {})) localStorage.setItem(k, v);
   }, opts);
+  // The player's permanent stat buffs (PC stars), keyed by evolution line root as the game saves them.
+  if (opts.buffs && opts.starter) {
+    await page.evaluate(([name, b]) => {
+      const id = Object.entries(window.__POKEDEX__).find(([, d]) => (d.name || "").toLowerCase() === name.toLowerCase())?.[0];
+      if (!id) return;
+      const all = JSON.parse(localStorage.getItem("poke_stat_buffs") || "{}");
+      all[getEvoLineRoot(Number(id))] = b;
+      localStorage.setItem("poke_stat_buffs", JSON.stringify(all));
+    }, [opts.starter, opts.buffs]);
+  }
   // Tower starters come from the player's Hall of Fame: one entry holding the starter (as the game's dev helper does).
   if (opts.starter) {
     const ok = await page.evaluate(async name => {
@@ -232,7 +242,8 @@ async function playRun(page, { stage = 4, maxSteps = 20000, stepMs = Number(proc
 async function main() {
   const runs = Number(process.argv[2]) || 1, stage = Number(process.argv[3]) || 4, starter = process.argv[4] || "Thundurus";
   const { browser, page, errors } = await openSim({ verbose: process.env.VERBOSE === "1", seed: Number(process.env.SEED) || 1, clock: true });
-  await loadBot(page, { starter });
+  // BUFFS='{"hp":10,"atk":10,"special":10,"speed":10}' gives the starter those PC stat buffs.
+  await loadBot(page, { starter, buffs: process.env.BUFFS ? JSON.parse(process.env.BUFFS) : null });
   const out = [];
   for (let r = 0; r < runs; r++) {
     const t0 = Date.now();
