@@ -1,5 +1,5 @@
 (() => {
-  const VERSION = "0.5.49";
+  const VERSION = "0.5.50";
   const OPTIONS = {
     tickMs: 500,
     stuckMs: 25000,
@@ -379,6 +379,15 @@
     const press = (key, el, what) => { towerMenuClicks[key] = Date.now(); clickEl(el); return what; };
     const byId = id => { const el = document.getElementById(id); return ok(el) ? el : null; };
     let el;
+    // pokelikeBotTowerStage "Endless 2": back in through Challenges > Endless 2 > the Endless 2 card (which
+    // resumes a saved run or starts one). Never the "new run" button, which throws a saved run away.
+    if (/^\s*endless\s*2\s*$/i.test(towerStage())) {
+      const card = [...document.querySelectorAll('[data-mode="endless2"]')].find(ok);
+      if (card && fresh("e2card")) return press("e2card", card, "endless 2: Endless 2");
+      if ((el = byId("chal-endless2")) && fresh("e2")) return press("e2", el, "endless 2: Endless");
+      if ((el = byId("btn-challenges-run")) && fresh("chal")) return press("chal", el, "endless 2: Challenges");
+      return null;
+    }
     if ((el = byId("btn-continue-endless")) && fresh("resume")) return press("resume", el, "tower: Resume Tower");
     const menuOpen = [...document.querySelectorAll(".tower-section")].some(visible);
     if ((el = byId("btn-tower-normal")) && !/\bactive\b/.test(el.className) && fresh("normal")) return press("normal", el, "tower: Normal");
@@ -1036,6 +1045,14 @@
     else q = computeTraitTiers(foes, t.traitBonus ?? 0);
     q = q || {};
     if (t.traitOverrides) { q = { ...q, ...t.traitOverrides }; for (const [k, v] of Object.entries(t.traitOverrides)) if (!v) delete q[k]; }
+    if (t.erTraitBonus && typeof erSpreadTraitLevels === "function" && typeof erTraitBonusTotal === "function" && typeof TRAIT_MAX_TIER !== "undefined") {
+      const n = {};
+      for (const f of foes || []) for (const ty of f.types || []) n[ty] = (n[ty] || 0) + 1;
+      const keys = Object.keys(n).sort((a, b) => n[b] - n[a] || a.localeCompare(b));
+      const room = keys.map(k => Math.max(0, TRAIT_MAX_TIER - (q[k] || 0)));
+      const add = erSpreadTraitLevels(erTraitBonusTotal(t.erMapIndex ?? 0, !!t.erIsChampion), keys.length, room);
+      keys.forEach((k, i) => { if (add[i]) q[k] = Math.min(TRAIT_MAX_TIER, (q[k] || 0) + add[i]); });
+    }
     if (t.maxTraitTier) for (const k of Object.keys(q)) if (q[k] > t.maxTraitTier) q[k] = t.maxTraitTier;
     return q;
   }
@@ -1722,7 +1739,7 @@
       // As the game builds a boss team (runEndlessTrainerFight): level + levelOffsets[i] (default i, so each
       // member is one level above the last), the species evolved for that level unless fixedForms, held items,
       // slot type overrides, move tier at most 2. The trainer record goes along for its passive settings.
-      return (endlessState.currentRegion.trainers || []).map(tr => {
+      const teamOf = tr => {
         const ids = tr.fetchIds || tr.speciesIds || [];
         const team = ids.map((id, i) => {
           const off = tr.levelOffsets && tr.levelOffsets[i] != null ? tr.levelOffsets[i] : i;
@@ -1738,10 +1755,22 @@
           // Tower abilities (Sturdy, Beast Boost...) and hidden abilities, as the game puts them on.
           try { const ab = tr.slotAbilities && tr.slotAbilities[i]; if (ab && typeof applyTowerAbility === "function") applyTowerAbility(foe, ab); } catch (_) {}
           if (Array.isArray(tr.hiddenSlots) && tr.hiddenSlots.includes(i)) foe._hiddenAbility = true;
+          // Endless 2: the last slots are mutated (more HP and stats, plus a random extra type the bot can't know).
+          if (Array.isArray(tr.erMutatedSlots) && tr.erMutatedSlots.includes(i)) {
+            foe._mutated = true;
+            try { if (typeof ER_MUTATION_PCT !== "undefined") foe._mutationPct = ER_MUTATION_PCT; } catch (_) {}
+          }
           return foe;
         });
         team.trainer = tr;
-        return { name: tr.archetype?.name || "boss", type: tr.archetype?.type || commonType(tr.speciesIds), moveTier: Math.min(2, tr.moveTier || 1), tower: true, team, trainer: tr };
+        return team;
+      };
+      return (endlessState.currentRegion.trainers || []).map(tr => {
+        const team = teamOf(tr);
+        const boss = { name: tr.archetype?.name || "boss", type: tr.archetype?.type || commonType(tr.speciesIds), moveTier: Math.min(2, tr.moveTier || 1), tower: true, team, trainer: tr };
+        // Endless 2 big boss: the region's Elite Four and its champion back to back, no heal in between.
+        if (Array.isArray(tr.gauntlet) && tr.gauntlet.length) boss.gauntlet = tr.gauntlet.map(g => ({ name: g.archetype?.name || "boss", type: g.archetype?.type || commonType(g.speciesIds), team: teamOf(g), trainer: g }));
+        return boss;
       });
     } catch (_) { return []; }
   }
@@ -1808,7 +1837,16 @@
   // The gym leader at the end of the current map (null in modes whose gym list we can't read). On the Elite
   // Four map: every remaining Elite Four member and the Champion as one long team, since HP carries over.
   function nextGym() {
-    if (isTower()) return towerBosses()[towerMapIndex()] || null;
+    if (isTower()) {
+      const b = towerBosses()[towerMapIndex()] || null;
+      if (b && b.gauntlet) {
+        let idx = 0;
+        try { if (state._erGauntlet) idx = Math.max(0, Math.min(b.gauntlet.length - 1, state._erGauntlet.idx | 0)); } catch (_) {}
+        const w = b.gauntlet[idx];
+        return { ...b, name: w.name, type: w.type, team: w.team, trainer: w.trainer, wave: idx, waves: b.gauntlet.length };
+      }
+      return b;
+    }
     if (atElite()) {
       const rest = eliteList().slice(state.eliteIndex || 0);
       if (rest.length) return { type: "Elite Four", moveTier: 2, elite: true, name: rest.map(e => e.name).join(", "), team: rest.flatMap(e => e.team.map(m => ({ ...m, moveTier: 2 }))) };
@@ -2199,11 +2237,14 @@
   // every trait reached is credited with how far the run got (bosses beaten). Relics/traits from runs that went
   // further than average get a bonus, ones from short runs a penalty (at most +-50%, shrunk while data is thin).
   const TOWER_LEARN_KEY = "pokelikeBotTowerLearn";
+  // Endless 2 has its own bosses, relic economy and scale, so it learns apart from the Battle Tower.
+  const isEndless2 = () => { try { return !!(state && (state.challengeEndless2 || state.erMode === "challenge")); } catch (_) { return false; } };
+  const towerLearnKey = () => isEndless2() ? TOWER_LEARN_KEY + "E2" : TOWER_LEARN_KEY;
   function towerLearn() {
-    try { const d = JSON.parse(localStorage.getItem(TOWER_LEARN_KEY) || "null"); if (d && d.relics) return d; } catch (_) {}
+    try { const d = JSON.parse(localStorage.getItem(towerLearnKey()) || "null"); if (d && d.relics) return d; } catch (_) {}
     return { runs: 0, prog: 0, relics: {}, traits: {}, cur: null };
   }
-  function towerLearnSave(d) { try { localStorage.setItem(TOWER_LEARN_KEY, JSON.stringify(d)); } catch (_) {} }
+  function towerLearnSave(d) { try { localStorage.setItem(towerLearnKey(), JSON.stringify(d)); } catch (_) {} }
   function towerLearned(kind, key) {
     const d = towerLearn(), s = d[kind]?.[key];
     if (!s || !s.n || !d.runs) return 0;
@@ -2236,7 +2277,7 @@
     for (const [k, v] of Object.entries(d.cur.traits)) if (v >= 1) { const s = d.traits[k] || (d.traits[k] = { n: 0, prog: 0 }); s.n++; s.prog += prog; }
     d.cur.done = true;
     towerLearnSave(d);
-    console.log(`[Pokelike Bot] tower run learned: ${prog} boss(es) beaten, relics ${d.cur.relics.join(", ") || "-"}`);
+    console.log(`[Pokelike Bot] ${isEndless2() ? "endless 2" : "tower"} run learned: ${prog} boss(es) beaten, relics ${d.cur.relics.join(", ") || "-"}`);
     return prog;
   }
   // ---- Relics measured with the game's battle engine ----
@@ -3881,7 +3922,7 @@
       if (hasState && screen === "map-screen") { try { localStorage.setItem(MODE_KEY, isTower() ? "tower" : "story"); } catch (_) {} }
       // Tower mode: between runs, find the way back into a Normal tower run.
       if (localStorage.getItem(MODE_KEY) === "tower" && localStorage.getItem(AUTO_KEY) !== "0"
-          && (!screen || screen === "title-screen" || !document.getElementById(screen))
+          && (!screen || screen === "title-screen" || ((screen === "challenge-select" || screen === "endless-mode-select") && /^\s*endless\s*2\s*$/i.test(towerStage())) || !document.getElementById(screen))
           && Date.now() - lastActionAt >= 800) {
         const t = towerMenuStep();
         if (t) { lastActionAt = Date.now(); note = t; return badge(note); }
@@ -4054,7 +4095,7 @@
       } else if (screen === "elite-prep-screen") {
         // Before an Elite Four fight: put the best answer to this opponent in front, then press the fight button.
         const foe = isTower() ? nextGym() : eliteList()[state.eliteIndex || 0];
-        const key = isTower() ? `${state.runSeed}:tower:${(() => { try { return `${endlessState.stageNumber}-${endlessState.regionNumber}-${endlessState.mapIndexInRegion}`; } catch (_) { return "?"; } })()}` : `${state.runSeed}:${state.eliteIndex || 0}`;
+        const key = isTower() ? `${state.runSeed}:tower:${(() => { try { return `${endlessState.stageNumber}-${endlessState.regionNumber}-${endlessState.mapIndexInRegion}:${state._erGauntlet ? state._erGauntlet.idx | 0 : ""}`; } catch (_) { return "?"; } })()}` : `${state.runSeed}:${state.eliteIndex || 0}`;
         if (foe && elitePrepDone !== key && isTower()) {
           // Tower boss: one fight, HP comes back at the next map. Best items and order for this team.
           elitePrepDone = key;
@@ -4123,7 +4164,7 @@
       clearRoutes() { localStorage.removeItem(ROUTES_KEY); },
       clearFights() { window.__pokelikeBotFights = []; localStorage.removeItem(FIGHTS_KEY); localStorage.removeItem(DECISIONS_KEY); },
       towerLearned() { const d = towerLearn(); return { runs: d.runs, avgBosses: d.runs ? +(d.prog / d.runs).toFixed(2) : 0, relics: Object.fromEntries(Object.keys(d.relics).map(k => [k, +towerLearned("relics", k).toFixed(2)])), traits: Object.fromEntries(Object.keys(d.traits).map(k => [k, +towerLearned("traits", k).toFixed(2)])) }; },
-      resetTowerLearn() { localStorage.removeItem(TOWER_LEARN_KEY); },
+      resetTowerLearn() { localStorage.removeItem(towerLearnKey()); },
       // The current tower run at a glance (for the copied log): where, carry, team, traits, relics with scores.
       version: VERSION,
       // Rank the starters in your PC as tower carries (open the tower's starter screen first). For each: its final

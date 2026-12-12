@@ -125,6 +125,11 @@ async function openSim(opts = {}) {
     window.achievementsSuppressed = () => true;
     window.showAchievementToast = () => {};
     window._EN_GENERIC_TRAINER_KEYS = window._EN_GENERIC_TRAINER_KEYS || {};
+    // Endless 2 level tables (module lets, not in the dump): index 1 is map 1, as erCreativeMapLevels builds its own.
+    if (typeof ER_MAP1_LEVELS !== "undefined") {
+      window._erMapLevels = [null, ER_MAP1_LEVELS.slice()];
+      window._erCreativeLevels = [null]; window._erCreativeCap = null;
+    }
     window._ITEM_SPRITE_BASE = window._ITEM_SPRITE_BASE || "img/items/";
     window._ITEM_SPRITE_REMOTE = window._ITEM_SPRITE_REMOTE || "https://items.invalid/";
     // The fight screen. Dumps before 0.5.45 hold the bot's wrapper in its place, not the game's: a stand-in that
@@ -216,20 +221,23 @@ async function loadBot(page, opts = {}) {
 
 const status = () => {
   const s = window.state || {}, e = window.endlessState || {};
-  return { screen: window._currentScreenId, region: e.regionNumber, map: e.mapIndexInRegion, bosses: e.bigBossesCleared,
+  return { screen: window._currentScreenId, region: e.regionNumber, map: e.mapIndexInRegion, bosses: e.bigBossesCleared, cleared: s.endlessMapsCleared || 0,
     node: s.currentNode?.type || s.currentNode?.id, team: (s.team || []).map(m => `${m.name} L${m.level} ${m.currentHp}/${m.maxHp}`).join(", "),
     passives: (s.towerPassives && s.passives) ? Object.keys(s.passives).length : undefined };
 };
 
 // Plays one tower run: the game starts a stage-`stage` run, the bot plays it. Returns where it ended.
-async function playRun(page, { stage = 4, maxSteps = 20000, stepMs = Number(process.env.STEP_MS) || 250, log = console.log } = {}) {
-  await page.evaluate(stage => { window.__simErr = null; startEndlessRun(stage).catch(e => { window.__simErr = String(e && e.stack || e); }); }, stage);
-  let last = "", same = 0, lastTeam = "";
+// challenge: a challenge run id instead of a tower stage ("endless2" = Endless 2, played on the challenge stage).
+async function playRun(page, { stage = 4, challenge = null, maxSteps = 20000, stepMs = Number(process.env.STEP_MS) || 250, log = console.log } = {}) {
+  await page.evaluate(([stage, ch]) => { window.__simErr = null; (ch ? startEndlessRun(CHALLENGE_STAGE, null, null, ch) : startEndlessRun(stage)).catch(e => { window.__simErr = String(e && e.stack || e); }); }, [stage, challenge]);
+  let last = "", same = 0, lastTeam = "", cleared = 0;
   for (let k = 0; k < maxSteps; k++) {
     await page.clock.runFor(stepMs);
     const st = await page.evaluate(status);
     const err = await page.evaluate(() => window.__simErr);
     if (st.team) lastTeam = st.team;
+    if (st.cleared > cleared) cleared = st.cleared;
+    st.cleared = cleared;
     if (err) return { ...st, lastTeam, end: "error", err };
     const key = `${st.screen}|${st.region}|${st.map}|${st.node}|${st.team}`;
     if (key !== last) { log(`  ${JSON.stringify(st)}`); last = key; same = 0; } else if (++same * stepMs > 100000) return { ...st, lastTeam, end: "stuck" };
@@ -241,21 +249,23 @@ async function playRun(page, { stage = 4, maxSteps = 20000, stepMs = Number(proc
 
 async function main() {
   const runs = Number(process.argv[2]) || 1, stage = Number(process.argv[3]) || 4, starter = process.argv[4] || "Thundurus";
+  // CHALLENGE=endless2 plays Endless 2 instead of a tower stage; it never ends, so a run is scored in maps cleared.
+  const challenge = process.env.CHALLENGE || null;
   const { browser, page, errors } = await openSim({ verbose: process.env.VERBOSE === "1", seed: Number(process.env.SEED) || 1, clock: true });
   // BUFFS='{"hp":10,"atk":10,"special":10,"speed":10}' gives the starter those PC stat buffs.
   await loadBot(page, { starter, buffs: process.env.BUFFS ? JSON.parse(process.env.BUFFS) : null });
   const out = [];
   for (let r = 0; r < runs; r++) {
     const t0 = Date.now();
-    const res = await playRun(page, { stage, log: process.env.VERBOSE === "1" ? console.log : () => {} });
-    res.beaten = res.end === "won" ? 9 : Math.min(9, ((res.region || 1) - 1) * 3 + (res.map || 0));
-    console.log(`run ${r + 1}: ${res.end} after ${res.beaten} bosses (region ${res.region} map ${res.map}) in ${((Date.now() - t0) / 1000).toFixed(0)}s | ${res.lastTeam || res.team}${res.err ? "\n  " + res.err : ""}`);
+    const res = await playRun(page, { stage, challenge, log: process.env.VERBOSE === "1" ? console.log : () => {} });
+    res.beaten = challenge ? res.cleared : res.end === "won" ? 9 : Math.min(9, ((res.region || 1) - 1) * 3 + (res.map || 0));
+    console.log(`run ${r + 1}: ${res.end} after ${res.beaten} ${challenge ? "maps" : "bosses"} (region ${res.region} map ${res.map}) in ${((Date.now() - t0) / 1000).toFixed(0)}s | ${res.lastTeam || res.team}${res.err ? "\n  " + res.err : ""}`);
     out.push(res);
     if (res.end === "error" || res.end === "stuck") break;
   }
   console.log("stubs called: " + JSON.stringify(await page.evaluate(() => window.__simStubCalls)));
   const done = out.filter(r => r.end === "won" || r.end === "lost");
-  if (done.length) console.log(`${done.length} runs: average ${(done.reduce((a, r) => a + r.beaten, 0) / done.length).toFixed(2)} bosses beaten`);
+  if (done.length) console.log(`${done.length} runs: average ${(done.reduce((a, r) => a + r.beaten, 0) / done.length).toFixed(2)} ${challenge ? "maps cleared" : "bosses beaten"}`);
   if (errors.length) console.log("page errors:\n  " + [...new Set(errors)].slice(0, 20).join("\n  "));
   await browser.close();
 }

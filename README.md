@@ -112,7 +112,7 @@ Set in the game tab's console, e.g. `localStorage.setItem("pokelikeBotRegion", "
 | `pokelikeBotRegion` | `johto` | Story region: `johto` or `kanto`. |
 | `pokelikeBotStarter` | random | Story starter, e.g. `Cyndaquil`. |
 | `pokelikeBotTowerStarter` | `Aerodactyl` | Tower starter. |
-| `pokelikeBotTowerStage` | `Kanto` | Tower stage to enter after a run ends. |
+| `pokelikeBotTowerStage` | `Kanto` | Tower stage to enter after a run ends. `Endless 2` makes the bot go back into Endless 2 instead (Challenges > Endless 2). |
 | `pokelikeBotTargetBadges` | no limit | Stop after this many badges, e.g. `1`. |
 | `pokelikeBotAutoRestart` | on | `0`: stop after each run instead of starting the next. |
 | `pokelikeBotAutoCatch` | on | `0`: choose catches yourself. |
